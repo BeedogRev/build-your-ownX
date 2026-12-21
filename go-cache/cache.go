@@ -1,23 +1,43 @@
 package cache
 
+import "time"
+
+const (
+	NoExpiration      time.Duration = -1
+	DefaultExpiration time.Duration = 0
+)
+
 type Item struct {
-	Object any
+	Object     any
+	Expiration int64
+	// - 0 表示永不过期。 - >0 表示具体的过期截止时刻。
+}
+
+func (item Item) Expired() bool {
+	if item.Expiration == 0 {
+		return false
+	}
+	return time.Now().UnixNano() > item.Expiration
 }
 
 // Cache 对外暴露的缓存容器
 type Cache struct {
-	items map[string]Item
+	items             map[string]Item
+	defaultExpiration time.Duration //默认过期时长
 
 	// map[KeyType]ValueType，
 	// 这里 iterms 首字母小写后包内私有，防止外表调用方绕过缓存方法
 	// 直接读写底层 map
 }
 
-func New() *Cache {
+func New(defaultExpiration time.Duration) *Cache {
 
+	if defaultExpiration == 0 {
+		defaultExpiration = NoExpiration
+	}
 	return &Cache{
-
-		items: make(map[string]Item),
+		defaultExpiration: defaultExpiration,
+		items:             make(map[string]Item),
 	}
 	// 用结构体字面量，创建一个 Cache 结构体实例
 	//    结构体{
@@ -28,11 +48,26 @@ func New() *Cache {
 
 // Set 将键值对写入缓存写入缓存
 // 如果键 k 已经存在，map 赋值直接用新 Item 覆盖旧的 Item
-func (c *Cache) Set(k string, x any) {
+func (c *Cache) Set(k string, x any, t time.Duration) {
+
+	var e int64
+	if t == DefaultExpiration {
+		t = c.defaultExpiration
+	}
+
+	if t > 0 {
+		e = time.Now().Add(t).UnixNano()
+	}
 
 	c.items[k] = Item{
-		Object: x,
+		Object:     x,
+		Expiration: e,
 	}
+}
+
+func (c *Cache) SetDefault(k string, x any) {
+
+	c.Set(k, x, c.defaultExpiration)
 }
 
 // Get 根据键 k 来查找缓存值
@@ -51,8 +86,27 @@ func (c *Cache) Get(k string) (any, bool) {
 	if !found {
 		return nil, false
 	}
+	if item.Expiration > 0 {
+		if time.Now().UnixNano() > item.Expiration {
+			return nil, false
+		}
+	}
 	return item.Object, true
 
+}
+
+func (c *Cache) GetWithExpiration(k string) (any, time.Time, bool) {
+	item, found := c.items[k]
+	if !found {
+		return nil, time.Time{}, false
+	}
+	if item.Expiration > 0 {
+		if time.Now().UnixNano() > item.Expiration {
+			return nil, time.Time{}, false
+		}
+		return item.Object, time.Unix(0, item.Expiration), true
+	}
+	return item.Object, time.Time{}, true
 }
 
 // Delete 从缓存中，移除指定键 k
