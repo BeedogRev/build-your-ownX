@@ -1,6 +1,9 @@
 package cache
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 const (
 	NoExpiration      time.Duration = -1
@@ -23,7 +26,8 @@ func (item Item) Expired() bool {
 // Cache 对外暴露的缓存容器
 type Cache struct {
 	items             map[string]Item
-	defaultExpiration time.Duration //默认过期时长
+	defaultExpiration time.Duration // 默认过期时长
+	mu                sync.RWMutex  // 保护 items 的读写互斥锁
 
 	// map[KeyType]ValueType，
 	// 这里 iterms 首字母小写后包内私有，防止外表调用方绕过缓存方法
@@ -59,10 +63,14 @@ func (c *Cache) Set(k string, x any, t time.Duration) {
 		e = time.Now().Add(t).UnixNano()
 	}
 
+	c.mu.Lock()
+
 	c.items[k] = Item{
 		Object:     x,
 		Expiration: e,
 	}
+
+	c.mu.Unlock()
 }
 
 func (c *Cache) SetDefault(k string, x any) {
@@ -81,31 +89,43 @@ func (c *Cache) SetDefault(k string, x any) {
 // 1. 单值模式：`v := m[k]` → 只产生 value
 // 2. 双值模式：`v, ok := m[k]` → 产生 value + 布尔标记
 func (c *Cache) Get(k string) (any, bool) {
+
+	c.mu.RLock()
+
 	item, found := c.items[k]
 
 	if !found {
+		c.mu.RUnlock()
 		return nil, false
 	}
 	if item.Expiration > 0 {
 		if time.Now().UnixNano() > item.Expiration {
+			c.mu.RUnlock()
 			return nil, false
 		}
 	}
+	c.mu.RUnlock()
 	return item.Object, true
 
 }
 
 func (c *Cache) GetWithExpiration(k string) (any, time.Time, bool) {
+
+	c.mu.RLock()
 	item, found := c.items[k]
 	if !found {
+		c.mu.RUnlock()
 		return nil, time.Time{}, false
 	}
 	if item.Expiration > 0 {
 		if time.Now().UnixNano() > item.Expiration {
+			c.mu.RUnlock()
 			return nil, time.Time{}, false
 		}
+		c.mu.RUnlock()
 		return item.Object, time.Unix(0, item.Expiration), true
 	}
+	c.mu.RUnlock()
 	return item.Object, time.Time{}, true
 }
 
@@ -113,6 +133,8 @@ func (c *Cache) GetWithExpiration(k string) (any, time.Time, bool) {
 // 若键不存在，内置的 delete 函数会安全地忽略，不触发报错
 func (c *Cache) Delete(k string) {
 
+	c.mu.Lock()
 	delete(c.items, k)
+	c.mu.RUnlock()
 
 }
